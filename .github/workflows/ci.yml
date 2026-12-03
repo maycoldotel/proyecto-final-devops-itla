@@ -1,5 +1,4 @@
-# Pipeline CI/CD: se ejecuta en cada push y pull request.
-name: CI/CD
+name: CI/CD Pipeline DevOps
 
 on:
   push:
@@ -9,28 +8,67 @@ on:
 
 permissions:
   contents: read
+  packages: write
   pages: write
   id-token: write
 
 jobs:
   build-test:
-    name: Build y pruebas
+    name: 1. Lint y Pruebas Automatizadas
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Descargar código
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js 20
+        uses: actions/setup-node@v4
         with:
           node-version: 20
-      - run: npm install
-      - name: Revisión estática
+
+      - name: Instalar dependencias
+        run: npm install
+
+      - name: Análisis de código estático (ESLint)
         run: npm run lint
-      - name: Pruebas con cobertura
+
+      - name: Ejecutar pruebas unitarias e integración con cobertura
         run: npm test
-      - name: Construir imagen Docker
-        run: docker build -t plantilla-devops-itla:${{ github.sha }} .
+
+  docker-ghcr:
+    name: 2. Construir y Publicar Imagen en GHCR
+    needs: build-test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar código
+        uses: actions/checkout@v4
+
+      - name: Iniciar sesión en GitHub Container Registry (ghcr.io)
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extraer metadatos y etiquetas Docker
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,prefix=sha-
+
+      - name: Construir y subir imagen Docker
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
 
   deploy-pages:
-    name: Despliegue a GitHub Pages
+    name: 3. Despliegue a GitHub Pages
     needs: build-test
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     runs-on: ubuntu-latest
@@ -38,10 +76,17 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
+      - name: Descargar código
+        uses: actions/checkout@v4
+
+      - name: Configurar GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Subir artefacto estático
+        uses: actions/upload-pages-artifact@v3
         with:
           path: public
-      - id: deployment
+
+      - name: Desplegar en GitHub Pages
+        id: deployment
         uses: actions/deploy-pages@v4
